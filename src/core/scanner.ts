@@ -5,7 +5,12 @@ import { parseAppendixPdf } from '../parsers/pdfParser';
 import { getCachedDetail, setCachedDetail } from './cache';
 import { evaluateDossier, hasPerProductCriteria, matchesOwner } from './filterEngine';
 
-const CONCURRENCY = 4;
+// vimda.moh.gov.vn nginx enforces strict limit_req (HTTP 503 on bursts).
+// Keep concurrency low and pace network requests politely.
+const CONCURRENCY = 2;
+const BASE_DELAY_MS = 250;
+const MAX_DELAY_MS = 900;
+const MAX_RETRIES = 4;
 
 export interface ScannedRowResult {
   row: DossierRow;
@@ -20,12 +25,115 @@ export interface ScanCallbacks {
   onProgress: (progress: ScanProgress) => void;
 }
 
+interface RateLimiterState {
+  delayMs: number;
+  nextAllowedAt: number;
+  cooldownUntil: number;
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function waitForSlot(limiter: RateLimiterState, signal: AbortSignal): Promise<void> {
+  while (!signal.aborted) {
+    const now = Date.now();
+    const target = Math.max(limiter.nextAllowedAt, limiter.cooldownUntil);
+    if (now >= target) {
+      limiter.nextAllowedAt = now + limiter.delayMs;
+      return;
+    }
+    await sleep(target - now, signal);
+  }
+  throw new DOMException('Aborted', 'AbortError');
+}
+
+/**
+ * Fetch a URL with polite pacing and automatic retry + exponential backoff
+ * when nginx returns HTTP 503/429 or transient network errors.
+ */
+export async function fetchWithRetry(
+  url: string,
+  limiter: RateLimiterState,
+  signal: AbortSignal,
+  validateText?: (text: string) => boolean
+): Promise<Response> {
+  let lastError: Error = new Error('Request failed');
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    await waitForSlot(limiter, signal);
+
+    try {
+      const resp = await fetch(url, { credentials: 'same-origin', signal });
+
+      if (resp.status === 503 || resp.status === 429 || resp.status >= 500) {
+        const backoffMs = Math.min(8000, 1200 * Math.pow(2, attempt));
+        limiter.delayMs = Math.min(MAX_DELAY_MS, limiter.delayMs + 150);
+        limiter.cooldownUntil = Math.max(limiter.cooldownUntil, Date.now() + backoffMs);
+        lastError = new Error(`HTTP ${resp.status} (rate limited)`);
+        if (attempt < MAX_RETRIES) {
+          console.warn(
+            `[VIMDA Filter Plus] HTTP ${resp.status} on attempt ${attempt + 1}/${MAX_RETRIES + 1}, backing off ${backoffMs}ms`
+          );
+          continue;
+        }
+        throw lastError;
+      }
+
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+
+      if (validateText) {
+        const cloned = resp.clone();
+        const text = await cloned.text();
+        if (!validateText(text)) {
+          const backoffMs = Math.min(6000, 1000 * Math.pow(2, attempt));
+          limiter.cooldownUntil = Math.max(limiter.cooldownUntil, Date.now() + backoffMs);
+          lastError = new Error('Incomplete or rate-limited HTML response');
+          if (attempt < MAX_RETRIES) continue;
+          throw lastError;
+        }
+      }
+
+      return resp;
+    } catch (err) {
+      if (signal.aborted) throw err;
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (attempt < MAX_RETRIES) {
+        const backoffMs = Math.min(6000, 1000 * Math.pow(2, attempt));
+        limiter.cooldownUntil = Math.max(limiter.cooldownUntil, Date.now() + backoffMs);
+        continue;
+      }
+      throw lastError;
+    }
+  }
+
+  throw lastError;
+}
+
 /**
  * Collect rows from current DOM (maxPages === 1) or fetch pages 1..maxPages at delta=75.
  */
 async function collectRows(
   doc: Document,
   maxPages: number,
+  limiter: RateLimiterState,
   signal: AbortSignal,
   onProgress: (progress: ScanProgress) => void
 ): Promise<DossierRow[]> {
@@ -50,6 +158,7 @@ async function collectRows(
       totalRows: collected.length,
       processedRows: 0,
       matchedRows: 0,
+      failedRows: 0,
       pdfScanned: 0,
       pdfErrors: 0,
       cacheHits: 0,
@@ -60,8 +169,7 @@ async function collectRows(
 
     try {
       const url = buildListPageUrl(window.location.href, nativeParams, page, delta);
-      const resp = await fetch(url, { credentials: 'same-origin', signal });
-      if (!resp.ok) continue;
+      const resp = await fetchWithRetry(url, limiter, signal, (html) => html.includes('oep-table'));
       const html = await resp.text();
       const parsedDoc = new DOMParser().parseFromString(html, 'text/html');
       const pageInfo = parseListDocument(parsedDoc, page);
@@ -88,6 +196,7 @@ async function collectRows(
 async function fetchDossierDetail(
   row: DossierRow,
   criteria: FilterCriteria,
+  limiter: RateLimiterState,
   signal: AbortSignal
 ): Promise<{ detail: DossierDetail | null; fromCache: boolean; scannedPdf: boolean; pdfFailed: boolean }> {
   if (!row.detailUrl) {
@@ -100,10 +209,12 @@ async function fetchDossierDetail(
   let pdfFailed = false;
 
   if (!detail) {
-    const resp = await fetch(row.detailUrl, { credentials: 'same-origin', signal });
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}`);
-    }
+    const resp = await fetchWithRetry(
+      row.detailUrl,
+      limiter,
+      signal,
+      (html) => html.includes('oep-hoso-content') || html.includes('maudon')
+    );
     const html = await resp.text();
     detail = parseDetailHtml(html, row.id, row.detailUrl);
     await setCachedDetail(detail);
@@ -124,10 +235,7 @@ async function fetchDossierDetail(
 
   if (shouldScanPdf && detail.appendixUrl) {
     try {
-      const pdfResp = await fetch(detail.appendixUrl, { credentials: 'same-origin', signal });
-      if (!pdfResp.ok) {
-        throw new Error(`PDF HTTP ${pdfResp.status}`);
-      }
+      const pdfResp = await fetchWithRetry(detail.appendixUrl, limiter, signal);
       const buffer = await pdfResp.arrayBuffer();
       const parsed = await parseAppendixPdf(buffer);
       detail = {
@@ -154,8 +262,22 @@ async function fetchDossierDetail(
   return { detail, fromCache, scannedPdf, pdfFailed };
 }
 
+function formatProgressMessage(progress: ScanProgress, prefix: string): string {
+  const parts = [
+    `${prefix} ${progress.processedRows}/${progress.totalRows} hồ sơ`,
+    `Khớp ${progress.matchedRows}`,
+  ];
+  if (progress.pdfScanned > 0) parts.push(`Đã đọc ${progress.pdfScanned} PDF phụ lục`);
+  if (progress.pdfErrors > 0) parts.push(`Lỗi ${progress.pdfErrors} PDF`);
+  if (progress.failedRows > 0) parts.push(`Lỗi tải ${progress.failedRows} hồ sơ`);
+  if (progress.phase === 'done' && progress.cacheHits > 0) {
+    parts.push(`${progress.cacheHits} từ cache`);
+  }
+  return parts.join(' • ');
+}
+
 /**
- * Run a cancellable, concurrency-limited scan and filter across collected dossier rows.
+ * Run a cancellable, rate-limited, retry-resilient scan and filter across collected dossier rows.
  */
 export async function runFilterScan(
   doc: Document,
@@ -163,7 +285,13 @@ export async function runFilterScan(
   signal: AbortSignal,
   callbacks: ScanCallbacks
 ): Promise<ScanProgress> {
-  const rows = await collectRows(doc, criteria.maxPages, signal, callbacks.onProgress);
+  const limiter: RateLimiterState = {
+    delayMs: BASE_DELAY_MS,
+    nextAllowedAt: 0,
+    cooldownUntil: 0,
+  };
+
+  const rows = await collectRows(doc, criteria.maxPages, limiter, signal, callbacks.onProgress);
   callbacks.onRowsCollected?.(rows);
 
   const progress: ScanProgress = {
@@ -171,6 +299,7 @@ export async function runFilterScan(
     totalRows: rows.length,
     processedRows: 0,
     matchedRows: 0,
+    failedRows: 0,
     pdfScanned: 0,
     pdfErrors: 0,
     cacheHits: 0,
@@ -188,7 +317,12 @@ export async function runFilterScan(
       const row = rows[currentIdx];
 
       try {
-        const { detail, fromCache, scannedPdf, pdfFailed } = await fetchDossierDetail(row, criteria, signal);
+        const { detail, fromCache, scannedPdf, pdfFailed } = await fetchDossierDetail(
+          row,
+          criteria,
+          limiter,
+          signal
+        );
         if (signal.aborted) return;
 
         if (fromCache) progress.cacheHits++;
@@ -206,13 +340,16 @@ export async function runFilterScan(
 
         if (match.matched) progress.matchedRows++;
         progress.processedRows++;
-        progress.message = `Đang quét ${progress.processedRows}/${progress.totalRows} hồ sơ • Khớp ${progress.matchedRows}${progress.pdfScanned > 0 ? ` • Đã đọc ${progress.pdfScanned} PDF phụ lục` : ''}${progress.pdfErrors > 0 ? ` • Lỗi ${progress.pdfErrors} PDF` : ''}`;
+        progress.message = formatProgressMessage(progress, 'Đang quét');
 
         callbacks.onRowResult({ row, detail, match });
         callbacks.onProgress({ ...progress });
       } catch (err) {
         if (signal.aborted) return;
+        progress.failedRows++;
         progress.processedRows++;
+        progress.message = formatProgressMessage(progress, 'Đang quét');
+        console.warn('[VIMDA Filter Plus] Failed dossier', row.maHoSo, err);
         callbacks.onRowResult({
           row,
           detail: null,
@@ -234,8 +371,8 @@ export async function runFilterScan(
 
   progress.phase = signal.aborted ? 'stopped' : 'done';
   progress.message = signal.aborted
-    ? `Đã dừng ở ${progress.processedRows}/${progress.totalRows} hồ sơ • Khớp ${progress.matchedRows}`
-    : `Hoàn tất: Khớp ${progress.matchedRows}/${progress.totalRows} hồ sơ${progress.pdfScanned > 0 ? ` (đã đọc ${progress.pdfScanned} PDF phụ lục)` : ''}${progress.pdfErrors > 0 ? ` • Lỗi ${progress.pdfErrors} PDF` : ''}${progress.cacheHits > 0 ? ` • ${progress.cacheHits} từ cache` : ''}`;
+    ? formatProgressMessage(progress, 'Đã dừng ở')
+    : formatProgressMessage(progress, 'Hoàn tất:');
 
   callbacks.onProgress({ ...progress });
   return progress;

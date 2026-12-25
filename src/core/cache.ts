@@ -31,9 +31,22 @@ function openDb(): Promise<IDBDatabase | null> {
   return dbPromise;
 }
 
+function isValidCachedDetail(record: DossierDetail | undefined): record is DossierDetail {
+  if (!record) return false;
+  if (Date.now() - record.fetchedAt >= CACHE_TTL_MS) return false;
+  return Boolean(
+    record.tenTBYT ||
+      record.tenChuSoHuu ||
+      record.tenCoSoSanXuat ||
+      record.chungLoai ||
+      record.maSanPham ||
+      record.isCluster
+  );
+}
+
 export async function getCachedDetail(id: string): Promise<DossierDetail | null> {
   const mem = memoryFallback.get(id);
-  if (mem && Date.now() - mem.fetchedAt < CACHE_TTL_MS) {
+  if (isValidCachedDetail(mem)) {
     return mem;
   }
 
@@ -47,7 +60,7 @@ export async function getCachedDetail(id: string): Promise<DossierDetail | null>
       const req = store.get(id);
       req.onsuccess = () => {
         const record = req.result as DossierDetail | undefined;
-        if (record && Date.now() - record.fetchedAt < CACHE_TTL_MS) {
+        if (isValidCachedDetail(record)) {
           memoryFallback.set(id, record);
           resolve(record);
         } else {
