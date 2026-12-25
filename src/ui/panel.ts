@@ -123,10 +123,21 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
       </div>
 
       <div class="vfp-status-bar" id="vfp-status-bar">
-        <div class="vfp-status-text" id="vfp-status-text"></div>
+        <div class="vfp-status-top">
+          <div class="vfp-status-headline">
+            <span class="vfp-state-pill" id="vfp-state-pill"></span>
+            <span class="vfp-status-title" id="vfp-status-title"></span>
+          </div>
+          <div class="vfp-status-right">
+            <span class="vfp-elapsed" id="vfp-elapsed"></span>
+            <span class="vfp-percent" id="vfp-percent">0%</span>
+          </div>
+        </div>
         <div class="vfp-progress-track">
           <div class="vfp-progress-fill" id="vfp-progress-fill"></div>
         </div>
+        <div class="vfp-metrics" id="vfp-metrics"></div>
+        <div class="vfp-active-query" id="vfp-active-query"></div>
       </div>
     </div>
   `;
@@ -153,8 +164,13 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
   const resetBtn = panel.querySelector<HTMLButtonElement>('#vfp-reset-btn')!;
   const clearCacheBtn = panel.querySelector<HTMLButtonElement>('#vfp-clear-cache-btn')!;
   const statusBar = panel.querySelector<HTMLElement>('#vfp-status-bar')!;
-  const statusText = panel.querySelector<HTMLElement>('#vfp-status-text')!;
+  const statePill = panel.querySelector<HTMLElement>('#vfp-state-pill')!;
+  const statusTitle = panel.querySelector<HTMLElement>('#vfp-status-title')!;
+  const elapsedEl = panel.querySelector<HTMLElement>('#vfp-elapsed')!;
+  const percentEl = panel.querySelector<HTMLElement>('#vfp-percent')!;
   const progressFill = panel.querySelector<HTMLElement>('#vfp-progress-fill')!;
+  const metricsEl = panel.querySelector<HTMLElement>('#vfp-metrics')!;
+  const activeQueryEl = panel.querySelector<HTMLElement>('#vfp-active-query')!;
 
   // Hydrate saved values
   mfgInput.value = saved.manufacturer;
@@ -181,9 +197,53 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
     };
   }
 
-  function updateProgressUI(progress: ScanProgress): void {
-    statusBar.classList.add('vfp-visible');
-    statusText.textContent = progress.message;
+  function formatElapsed(ms: number): string {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  }
+
+  function renderActiveQuerySummary(criteria: FilterCriteria): void {
+    const parts: string[] = [];
+    if (criteria.manufacturer) parts.push(`Hãng SX: <code>${escapeInline(criteria.manufacturer)}</code>`);
+    if (criteria.owner) parts.push(`Chủ sở hữu: <code>${escapeInline(criteria.owner)}</code>`);
+    if (criteria.subtype) parts.push(`Chủng loại: <code>${escapeInline(criteria.subtype)}</code>`);
+    if (criteria.productCode) parts.push(`Mã SP: <code>${escapeInline(criteria.productCode)}</code>`);
+    activeQueryEl.innerHTML = parts.length > 0 ? `Điều kiện đang lọc: ${parts.join(' • ')}` : '';
+  }
+
+  function escapeInline(text: string): string {
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function setStatusStateClass(stateClass: string): void {
+    statusBar.className = `vfp-status-bar vfp-visible ${stateClass}`;
+  }
+
+  function showInfoStatus(pillLabel: string, message: string): void {
+    setStatusStateClass('vfp-state-info');
+    statePill.textContent = pillLabel;
+    statusTitle.textContent = message;
+    elapsedEl.textContent = '';
+    percentEl.textContent = '';
+    progressFill.style.width = '0%';
+    metricsEl.innerHTML = '';
+    activeQueryEl.innerHTML = '';
+  }
+
+  let scanStartMs = 0;
+  let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+
+  function stopElapsedTimer(): void {
+    if (elapsedTimer !== null) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+  }
+
+  function updateProgressUI(progress: ScanProgress, criteria: FilterCriteria): void {
+    const isRunning = progress.phase === 'pages' || progress.phase === 'details';
     const pct =
       progress.phase === 'pages'
         ? Math.min(20, Math.round((progress.currentPage / Math.max(1, progress.totalPagesToScan)) * 20))
@@ -192,7 +252,56 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
           : progress.phase === 'done'
             ? 100
             : 0;
+
+    if (isRunning) {
+      setStatusStateClass('vfp-state-scanning');
+      statePill.innerHTML = '<span class="vfp-spinner"></span> Đang quét';
+      statusTitle.textContent =
+        progress.phase === 'pages'
+          ? `Đang tải danh sách trang ${progress.currentPage}/${progress.totalPagesToScan}...`
+          : `Đang kiểm tra chi tiết hồ sơ (${progress.processedRows}/${progress.totalRows})...`;
+    } else if (progress.phase === 'stopped') {
+      setStatusStateClass('vfp-state-stopped');
+      statePill.textContent = '⏹ Đã dừng';
+      statusTitle.textContent =
+        progress.matchedRows > 0
+          ? `Đã dừng — Tìm thấy ${progress.matchedRows} hồ sơ phù hợp`
+          : 'Đã dừng quét — Chưa tìm thấy hồ sơ phù hợp';
+    } else if (progress.matchedRows > 0) {
+      setStatusStateClass('vfp-state-done-match');
+      statePill.textContent = '✓ Hoàn tất';
+      statusTitle.textContent = `Tìm thấy ${progress.matchedRows} hồ sơ phù hợp!`;
+    } else {
+      setStatusStateClass('vfp-state-done-empty');
+      statePill.textContent = '✓ Hoàn tất • 0 kết quả';
+      statusTitle.textContent =
+        'Không tìm thấy hồ sơ khớp trong phạm vi đã quét (thử tăng số trang hoặc dùng Tìm nhanh toàn cổng ↗)';
+    }
+
+    if (scanStartMs > 0) {
+      elapsedEl.textContent = `Thời gian: ${formatElapsed(Date.now() - scanStartMs)}`;
+    }
+    percentEl.textContent = `${pct}%`;
     progressFill.style.width = `${pct}%`;
+
+    const chips: string[] = [
+      `<span class="vfp-metric-chip">Đã quét: <strong>${progress.processedRows} / ${progress.totalRows}</strong></span>`,
+      `<span class="vfp-metric-chip ${progress.matchedRows > 0 ? 'vfp-chip-match' : ''}">Khớp bộ lọc: <strong>${progress.matchedRows}</strong></span>`,
+    ];
+    if (progress.pdfScanned > 0) {
+      chips.push(`<span class="vfp-metric-chip">Phụ lục PDF: <strong>${progress.pdfScanned}</strong></span>`);
+    }
+    if (progress.cacheHits > 0) {
+      chips.push(`<span class="vfp-metric-chip">Từ cache: <strong>${progress.cacheHits}</strong></span>`);
+    }
+    if (progress.failedRows > 0) {
+      chips.push(`<span class="vfp-metric-chip vfp-chip-error">Lỗi tải hồ sơ: <strong>${progress.failedRows}</strong></span>`);
+    }
+    if (progress.pdfErrors > 0) {
+      chips.push(`<span class="vfp-metric-chip vfp-chip-error">Lỗi đọc PDF: <strong>${progress.pdfErrors}</strong></span>`);
+    }
+    metricsEl.innerHTML = chips.join('');
+    renderActiveQuerySummary(criteria);
   }
 
   let activeController: AbortController | null = null;
@@ -202,9 +311,7 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
     await saveCriteria(criteria);
 
     if (!hasActiveCriteria(criteria)) {
-      statusBar.classList.add('vfp-visible');
-      statusText.textContent = 'Vui lòng nhập ít nhất 1 trường (Hãng SX, Chủ sở hữu, Chủng loại hoặc Mã sản phẩm).';
-      progressFill.style.width = '0%';
+      showInfoStatus('Lưu ý', 'Vui lòng nhập ít nhất 1 trường (Hãng SX, Chủ sở hữu, Chủng loại hoặc Mã sản phẩm).');
       return;
     }
 
@@ -213,18 +320,29 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
     }
     activeController = new AbortController();
 
+    scanStartMs = Date.now();
+    stopElapsedTimer();
+    elapsedTimer = setInterval(() => {
+      if (scanStartMs > 0) {
+        elapsedEl.textContent = `Thời gian: ${formatElapsed(Date.now() - scanStartMs)}`;
+      }
+    }, 1000);
+
     runBtn.disabled = true;
+    runBtn.textContent = 'Đang quét...';
     stopBtn.style.display = 'inline-flex';
     enhancer.prepareScan(criteria.maxPages > 1);
 
     try {
       const finalProgress = await runFilterScan(doc, criteria, activeController.signal, {
         onRowResult: (res) => enhancer.applyRowResult(res),
-        onProgress: (prog) => updateProgressUI(prog),
+        onProgress: (prog) => updateProgressUI(prog, criteria),
       });
       enhancer.finalizeScan(finalProgress.matchedRows);
     } finally {
+      stopElapsedTimer();
       runBtn.disabled = false;
+      runBtn.textContent = 'Lọc nâng cao';
       stopBtn.style.display = 'none';
       activeController = null;
       await refreshCacheBadge();
@@ -241,9 +359,7 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
     const criteria = readCriteria();
     await saveCriteria(criteria);
     if (!hasActiveCriteria(criteria)) {
-      statusBar.classList.add('vfp-visible');
-      statusText.textContent = 'Vui lòng nhập ít nhất 1 trường trước khi tìm nhanh trên Google.';
-      progressFill.style.width = '0%';
+      showInfoStatus('Lưu ý', 'Vui lòng nhập ít nhất 1 trường trước khi tìm nhanh trên Google.');
       return;
     }
     const url = buildGoogleSearchUrl(criteria, scope);
@@ -268,6 +384,7 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
 
   resetBtn.addEventListener('click', async () => {
     activeController?.abort();
+    stopElapsedTimer();
     mfgInput.value = '';
     ownerInput.value = '';
     subtypeInput.value = '';
@@ -280,9 +397,7 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
   clearCacheBtn.addEventListener('click', async () => {
     await clearCache();
     await refreshCacheBadge();
-    statusBar.classList.add('vfp-visible');
-    statusText.textContent = 'Đã xóa bộ nhớ đệm (cache).';
-    progressFill.style.width = '0%';
+    showInfoStatus('Cache', 'Đã xóa toàn bộ bộ nhớ đệm (cache).');
   });
 
   // Press Enter in any input to trigger scan immediately

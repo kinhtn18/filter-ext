@@ -16,6 +16,11 @@ function copyStaticAssets() {
     path.join(rootDir, 'src', 'ui', 'styles.css'),
     path.join(distDir, 'content.css')
   );
+  const iconsSrc = path.join(rootDir, 'public', 'icons');
+  const iconsDest = path.join(distDir, 'icons');
+  if (fs.existsSync(iconsSrc)) {
+    fs.cpSync(iconsSrc, iconsDest, { recursive: true });
+  }
 }
 
 const buildOptions = {
