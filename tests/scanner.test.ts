@@ -17,7 +17,7 @@ describe('fetchWithRetry', () => {
       );
     vi.stubGlobal('fetch', mockFetch);
 
-    const limiter = { delayMs: 1, nextAllowedAt: 0, cooldownUntil: 0 };
+    const limiter = { delayMs: 1, nextAllowedAt: 0, cooldownUntil: 0, consecutiveOk: 0 };
     const ac = new AbortController();
 
     const resp = await fetchWithRetry(
