@@ -204,6 +204,25 @@
   cursor: not-allowed;
 }
 
+.vfp-btn-google {
+  background: #0f766e;
+  color: #ffffff;
+}
+
+.vfp-btn-google:hover {
+  background: #0d625b;
+}
+
+.vfp-btn-google-outline {
+  background: #f0fdfa;
+  color: #0f766e;
+  border-color: #99f6e4;
+}
+
+.vfp-btn-google-outline:hover {
+  background: #ccfbf1;
+}
+
 .vfp-btn-danger {
   background: #dc2626;
   color: #ffffff;

@@ -3,6 +3,7 @@ import { clearCache, getCacheCount } from '../core/cache';
 import { hasActiveCriteria } from '../core/filterEngine';
 import { runFilterScan } from '../core/scanner';
 import { PORTLET_NS } from '../parsers/listParser';
+import { buildGoogleSearchUrl, type GoogleSearchScope } from '../utils/googleSearch';
 import { TableEnhancer } from './tableEnhancer';
 
 const STORAGE_KEY = 'vfp_saved_criteria_v1';
@@ -109,6 +110,8 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
 
         <div class="vfp-actions">
           <button type="button" class="vfp-btn vfp-btn-primary" id="vfp-run-btn">Lọc nâng cao</button>
+          <button type="button" class="vfp-btn vfp-btn-google" id="vfp-google-all-btn" title="Tìm tức thì trên toàn bộ 125.000+ hồ sơ qua Google Index (kể cả PDF)">Tìm nhanh toàn cổng ↗</button>
+          <button type="button" class="vfp-btn vfp-btn-google-outline" id="vfp-google-pdf-btn" title="Chỉ tìm bên trong các file PHU_LUC_*.pdf của hồ sơ theo cụm qua Google Index">Tìm Phụ lục PDF ↗</button>
           <button type="button" class="vfp-btn vfp-btn-danger" id="vfp-stop-btn" style="display:none;">Dừng</button>
           <button type="button" class="vfp-btn vfp-btn-secondary" id="vfp-reset-btn">Xóa lọc</button>
           <button type="button" class="vfp-btn vfp-btn-ghost" id="vfp-clear-cache-btn" title="Xóa dữ liệu hồ sơ đã lưu tạm trong trình duyệt">Cache: 0</button>
@@ -116,7 +119,7 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
       </div>
 
       <div class="vfp-hint">
-        Mẹo: Nên dùng bộ lọc gốc phía trên (Tên TBYT, Cơ quan quản lý, Ngày công bố...) để thu hẹp trước, sau đó bấm <strong>Lọc nâng cao</strong> để quét nhanh hơn.
+        Mẹo: Dùng <strong>Tìm nhanh toàn cổng ↗</strong> (Google Index) để tìm tức thì trong 1 giây trên toàn bộ lịch sử VIMDA; dùng <strong>Lọc nâng cao</strong> để quét real-time các hồ sơ mới nộp (nên lọc gốc phía trên trước).
       </div>
 
       <div class="vfp-status-bar" id="vfp-status-bar">
@@ -144,6 +147,8 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
   const scanPdfCheckbox = panel.querySelector<HTMLInputElement>('#vfp-scan-pdf')!;
   const maxPagesSelect = panel.querySelector<HTMLSelectElement>('#vfp-max-pages')!;
   const runBtn = panel.querySelector<HTMLButtonElement>('#vfp-run-btn')!;
+  const googleAllBtn = panel.querySelector<HTMLButtonElement>('#vfp-google-all-btn')!;
+  const googlePdfBtn = panel.querySelector<HTMLButtonElement>('#vfp-google-pdf-btn')!;
   const stopBtn = panel.querySelector<HTMLButtonElement>('#vfp-stop-btn')!;
   const resetBtn = panel.querySelector<HTMLButtonElement>('#vfp-reset-btn')!;
   const clearCacheBtn = panel.querySelector<HTMLButtonElement>('#vfp-clear-cache-btn')!;
@@ -232,8 +237,29 @@ export async function mountFilterPanel(doc: Document): Promise<void> {
     toggleBtn.textContent = collapsed ? 'Mở rộng' : 'Thu gọn';
   });
 
+  async function openGoogleSearch(scope: GoogleSearchScope): Promise<void> {
+    const criteria = readCriteria();
+    await saveCriteria(criteria);
+    if (!hasActiveCriteria(criteria)) {
+      statusBar.classList.add('vfp-visible');
+      statusText.textContent = 'Vui lòng nhập ít nhất 1 trường trước khi tìm nhanh trên Google.';
+      progressFill.style.width = '0%';
+      return;
+    }
+    const url = buildGoogleSearchUrl(criteria, scope);
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
   runBtn.addEventListener('click', () => {
     void startScan();
+  });
+
+  googleAllBtn.addEventListener('click', () => {
+    void openGoogleSearch('all');
+  });
+
+  googlePdfBtn.addEventListener('click', () => {
+    void openGoogleSearch('appendix');
   });
 
   stopBtn.addEventListener('click', () => {
