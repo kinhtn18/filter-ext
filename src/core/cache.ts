@@ -1,6 +1,6 @@
 import type { DossierDetail } from '../types';
 
-const DB_NAME = 'vimda_filter_plus_cache';
+const DB_NAME = 'vimda_filter_plus_cache_v2';
 const DB_VERSION = 1;
 const STORE_NAME = 'dossiers';
 const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days

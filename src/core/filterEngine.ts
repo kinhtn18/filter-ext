@@ -81,39 +81,32 @@ export function evaluateDossier(detail: DossierDetail, criteria: FilterCriteria)
     };
   }
 
-  // 2. Single-product dossier: match directly against HTML fields
-  if (!detail.isCluster) {
-    const mfgHaystack = `${detail.tenCoSoSanXuat} ${detail.diaChiCoSoSanXuat}`;
-    const subtypeHaystack = `${detail.chungLoai} ${detail.tenThuongMai}`;
-    const codeHaystack = detail.maSanPham;
+  // 2. Check inline HTML fields first (works for all single-product dossiers and partial-cluster dossiers)
+  const mfgHaystack = `${detail.tenCoSoSanXuat} ${detail.diaChiCoSoSanXuat}`;
+  const subtypeHaystack = `${detail.chungLoai} ${detail.tenThuongMai}`;
+  const codeHaystack = detail.maSanPham;
 
-    const matched =
-      matchesQuery(mfgHaystack, criteria.manufacturer) &&
-      matchesQuery(subtypeHaystack, criteria.subtype) &&
-      matchesQuery(codeHaystack, criteria.productCode);
+  const htmlMatched =
+    matchesQuery(mfgHaystack, criteria.manufacturer) &&
+    matchesQuery(subtypeHaystack, criteria.subtype) &&
+    matchesQuery(codeHaystack, criteria.productCode);
 
+  if (htmlMatched || !detail.isCluster) {
     return {
-      matched,
+      matched: htmlMatched,
       matchedAppendixItems: [],
       matchedViaRawAppendix: false,
       appendixUnverified: false,
     };
   }
 
-  // 3. Cluster dossier ("Theo phụ lục")
+  // 3. Cluster dossier ("Theo phụ lục") — match inside parsed PHU_LUC_*.pdf
   if (!detail.appendixScanned) {
-    // Check if HTML fields themselves happen to match (rare, e.g., partial cluster)
-    const mfgHaystack = `${detail.tenCoSoSanXuat} ${detail.diaChiCoSoSanXuat}`;
-    const htmlMatched =
-      matchesQuery(mfgHaystack, criteria.manufacturer) &&
-      matchesQuery(detail.chungLoai, criteria.subtype) &&
-      matchesQuery(detail.maSanPham, criteria.productCode);
-
     return {
-      matched: htmlMatched,
+      matched: false,
       matchedAppendixItems: [],
       matchedViaRawAppendix: false,
-      appendixUnverified: !htmlMatched,
+      appendixUnverified: true,
     };
   }
 

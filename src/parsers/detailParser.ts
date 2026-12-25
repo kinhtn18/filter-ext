@@ -20,10 +20,8 @@ function extractFileId(url: string | null): string | null {
  * as well as fallback stripping of the label prefix if no `.text_value` exists.
  */
 function extractFieldValue(p: Element): { value: string; appendixHref: string | null } {
-  // Check for PHU_LUC PDF link (cluster / multi-product dossiers)
-  const pdfLink =
-    p.querySelector<HTMLAnchorElement>('a[href*="PHU_LUC"]') ??
-    p.querySelector<HTMLAnchorElement>('a.pdf[href]');
+  // Only match genuine PHU_LUC appendix PDFs (never generic a.pdf like IFU/label upload_*.pdf)
+  const pdfLink = p.querySelector<HTMLAnchorElement>('a[href*="PHU_LUC"]');
 
   const appendixHref = pdfLink?.getAttribute('href')
     ? new URL(pdfLink.getAttribute('href')!, 'https://vimda.moh.gov.vn').href
@@ -81,6 +79,18 @@ export function parseDetailHtml(html: string, id: string, detailUrl: string): Do
 
   if (!root) return detail;
 
+  const markCluster = (appendixHref: string | null, value: string) => {
+    if (appendixHref) {
+      if (!detail.appendixUrl) {
+        detail.appendixUrl = appendixHref;
+        detail.appendixFileId = extractFileId(appendixHref);
+      }
+      detail.isCluster = true;
+    } else if (normalizeText(value).includes('theo phu luc')) {
+      detail.isCluster = true;
+    }
+  };
+
   const paragraphs = Array.from(root.querySelectorAll('p'));
   for (const p of paragraphs) {
     const rawText = cleanWhitespace(p.textContent);
@@ -95,12 +105,6 @@ export function parseDetailHtml(html: string, id: string, detailUrl: string): Do
 
     const { value, appendixHref } = extractFieldValue(p);
 
-    if (appendixHref && !detail.appendixUrl) {
-      detail.appendixUrl = appendixHref;
-      detail.appendixFileId = extractFileId(appendixHref);
-      detail.isCluster = true;
-    }
-
     if (label === 'ten trang thiet bi y te' || label === 'ten thiet bi y te') {
       if (!detail.tenTBYT) detail.tenTBYT = value;
     } else if (label.startsWith('ten thuong mai')) {
@@ -109,21 +113,16 @@ export function parseDetailHtml(html: string, id: string, detailUrl: string): Do
       if (!detail.loaiTBYT) detail.loaiTBYT = value;
     } else if (label === 'chung loai') {
       detail.chungLoai = value || (appendixHref ? 'Theo phụ lục' : '');
-      if (appendixHref || normalizeText(value).includes('theo phu luc')) {
-        detail.isCluster = true;
-      }
+      markCluster(appendixHref, value);
     } else if (label.startsWith('ma san pham')) {
       detail.maSanPham = value || (appendixHref ? 'Theo phụ lục' : '');
-      if (appendixHref || normalizeText(value).includes('theo phu luc')) {
-        detail.isCluster = true;
-      }
+      markCluster(appendixHref, value);
     } else if (label === 'ten co so san xuat' || label === 'co so san xuat' || label === 'hang san xuat') {
       detail.tenCoSoSanXuat = value || (appendixHref ? 'Theo phụ lục' : '');
-      if (appendixHref || normalizeText(value).includes('theo phu luc')) {
-        detail.isCluster = true;
-      }
+      markCluster(appendixHref, value);
     } else if (label === 'dia chi co so san xuat') {
       detail.diaChiCoSoSanXuat = value || (appendixHref ? 'Theo phụ lục' : '');
+      markCluster(appendixHref, value);
     } else if (label === 'ten chu so huu' || label === 'chu so huu') {
       detail.tenChuSoHuu = value;
     } else if (label === 'dia chi chu so huu') {

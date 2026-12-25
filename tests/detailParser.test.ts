@@ -88,4 +88,35 @@ describe('parseDetailHtml', () => {
     expect(detail.maSanPham).toBe('Theo phụ lục');
     expect(detail.tenChuSoHuu).toBe('Roche Diagnostics GmbH');
   });
+
+  it('does NOT misclassify single-product dossier (SALIFENAC GEL) as cluster when IFU/label a.pdf links exist', () => {
+    const html = `
+      <div id="oep-hoso-content">
+        <div class="maudon">
+          <p>- Tên trang thiết bị y tế: <span class="text_value">Gel giảm đau</span></p>
+          <p>- Chủng loại: <span class="text_value">SALIFENAC GEL</span></p>
+          <p>- Mã sản phẩm: <span class="text_value"></span></p>
+          <p>- Tên cơ sở sản xuất: <span class="text_value">OM BIOMEDIC PRIVATE LIMITED</span></p>
+          <p>- Tên chủ sở hữu: <span class="text_value">OM BIOMEDIC PRIVATE LIMITED</span></p>
+          <p>Tài liệu hướng dẫn sử dụng của trang thiết bị y tế (Tiếng việt):
+            <a href="/documents/10182/93923107/upload_00020751_1797942923816.pdf?version=1.0&amp;fileId=94006783" class="pdf">
+              <span class="text_value">Tài liệu hướng dẫn sử dụng</span>
+            </a>
+          </p>
+          <p>Mẫu nhãn sẽ sử dụng khi lưu hành tại Việt Nam:
+            <a href="/documents/10182/93923000/upload_00020755_1797942923753.pdf?version=1.0&amp;fileId=94006779" class="pdf">
+              <span class="text_value">Mẫu nhãn lưu hành</span>
+            </a>
+          </p>
+        </div>
+      </div>
+    `;
+
+    const detail = parseDetailHtml(html, 'hoso_830055', 'https://vimda.moh.gov.vn/detail/830055');
+    expect(detail.isCluster).toBe(false);
+    expect(detail.appendixUrl).toBeNull();
+    expect(detail.chungLoai).toBe('SALIFENAC GEL');
+    expect(detail.tenCoSoSanXuat).toBe('OM BIOMEDIC PRIVATE LIMITED');
+    expect(detail.tenChuSoHuu).toBe('OM BIOMEDIC PRIVATE LIMITED');
+  });
 });
