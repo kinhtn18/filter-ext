@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "VIMDA Filter Plus - Lọc nâng cao Văn bản công bố",
+  "version": "1.0.0",
+  "description": "Bổ sung bộ lọc Hãng sản xuất, Chủ sở hữu, Chủng loại, Mã sản phẩm (hỗ trợ quét Phụ lục PDF hồ sơ theo cụm) cho trang tra cứu VIMDA.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://vimda.moh.gov.vn/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://vimda.moh.gov.vn/web/guest/van-ban-cong-bo*"
+      ],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}
