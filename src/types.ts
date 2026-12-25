@@ -81,6 +81,7 @@ export interface ScanProgress {
   processedRows: number;
   matchedRows: number;
   pdfScanned: number;
+  pdfErrors: number;
   cacheHits: number;
   currentPage: number;
   totalPagesToScan: number;

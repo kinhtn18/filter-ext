@@ -51,6 +51,7 @@ async function collectRows(
       processedRows: 0,
       matchedRows: 0,
       pdfScanned: 0,
+      pdfErrors: 0,
       cacheHits: 0,
       currentPage: page,
       totalPagesToScan: pagesToFetch,
@@ -88,14 +89,15 @@ async function fetchDossierDetail(
   row: DossierRow,
   criteria: FilterCriteria,
   signal: AbortSignal
-): Promise<{ detail: DossierDetail | null; fromCache: boolean; scannedPdf: boolean }> {
+): Promise<{ detail: DossierDetail | null; fromCache: boolean; scannedPdf: boolean; pdfFailed: boolean }> {
   if (!row.detailUrl) {
-    return { detail: null, fromCache: false, scannedPdf: false };
+    return { detail: null, fromCache: false, scannedPdf: false, pdfFailed: false };
   }
 
   let detail = await getCachedDetail(row.id);
   let fromCache = Boolean(detail);
   let scannedPdf = false;
+  let pdfFailed = false;
 
   if (!detail) {
     const resp = await fetch(row.detailUrl, { credentials: 'same-origin', signal });
@@ -140,6 +142,8 @@ async function fetchDossierDetail(
       await setCachedDetail(detail);
     } catch (err) {
       if (signal.aborted) throw err;
+      pdfFailed = true;
+      console.warn('[VIMDA Filter Plus] PDF parse failed for', detail.appendixUrl, err);
       detail = {
         ...detail,
         appendixError: err instanceof Error ? err.message : String(err),
@@ -147,7 +151,7 @@ async function fetchDossierDetail(
     }
   }
 
-  return { detail, fromCache, scannedPdf };
+  return { detail, fromCache, scannedPdf, pdfFailed };
 }
 
 /**
@@ -168,6 +172,7 @@ export async function runFilterScan(
     processedRows: 0,
     matchedRows: 0,
     pdfScanned: 0,
+    pdfErrors: 0,
     cacheHits: 0,
     currentPage: criteria.maxPages,
     totalPagesToScan: criteria.maxPages,
@@ -183,11 +188,12 @@ export async function runFilterScan(
       const row = rows[currentIdx];
 
       try {
-        const { detail, fromCache, scannedPdf } = await fetchDossierDetail(row, criteria, signal);
+        const { detail, fromCache, scannedPdf, pdfFailed } = await fetchDossierDetail(row, criteria, signal);
         if (signal.aborted) return;
 
         if (fromCache) progress.cacheHits++;
         if (scannedPdf) progress.pdfScanned++;
+        if (pdfFailed) progress.pdfErrors++;
 
         const match: FilterMatchResult = detail
           ? evaluateDossier(detail, criteria)
@@ -200,7 +206,7 @@ export async function runFilterScan(
 
         if (match.matched) progress.matchedRows++;
         progress.processedRows++;
-        progress.message = `Đang quét ${progress.processedRows}/${progress.totalRows} hồ sơ • Khớp ${progress.matchedRows}${progress.pdfScanned > 0 ? ` • Đã đọc ${progress.pdfScanned} PDF phụ lục` : ''}`;
+        progress.message = `Đang quét ${progress.processedRows}/${progress.totalRows} hồ sơ • Khớp ${progress.matchedRows}${progress.pdfScanned > 0 ? ` • Đã đọc ${progress.pdfScanned} PDF phụ lục` : ''}${progress.pdfErrors > 0 ? ` • Lỗi ${progress.pdfErrors} PDF` : ''}`;
 
         callbacks.onRowResult({ row, detail, match });
         callbacks.onProgress({ ...progress });
@@ -229,7 +235,7 @@ export async function runFilterScan(
   progress.phase = signal.aborted ? 'stopped' : 'done';
   progress.message = signal.aborted
     ? `Đã dừng ở ${progress.processedRows}/${progress.totalRows} hồ sơ • Khớp ${progress.matchedRows}`
-    : `Hoàn tất: Khớp ${progress.matchedRows}/${progress.totalRows} hồ sơ${progress.pdfScanned > 0 ? ` (đã đọc ${progress.pdfScanned} PDF phụ lục)` : ''}${progress.cacheHits > 0 ? ` • ${progress.cacheHits} từ cache` : ''}`;
+    : `Hoàn tất: Khớp ${progress.matchedRows}/${progress.totalRows} hồ sơ${progress.pdfScanned > 0 ? ` (đã đọc ${progress.pdfScanned} PDF phụ lục)` : ''}${progress.pdfErrors > 0 ? ` • Lỗi ${progress.pdfErrors} PDF` : ''}${progress.cacheHits > 0 ? ` • ${progress.cacheHits} từ cache` : ''}`;
 
   callbacks.onProgress({ ...progress });
   return progress;
